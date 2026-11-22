@@ -32,11 +32,12 @@ import { Material } from '../../asset/assets';
 
 const bitIndexForIsMeshBuffer = 0;
 const bitIndexForIsVertexPositionInWorld = 1;
+const bitIndexForIsTransient = 2;
 
 export enum AttrUInt8ArrayView {
     DrawInfoType,
     VertDirty,
-    BooleanValues, // 0 index bit: for IsMeshBuffer, 1 index bit: for isVertexPositionInWorld, remain 6 bits are reserved.
+    BooleanValues, // 0 index bit: for IsMeshBuffer, 1 index bit: for isVertexPositionInWorld, 2 index bit: for isTransient, remain 5 bits are reserved.
     Stride,
     Count
 }
@@ -257,6 +258,28 @@ export class RenderDrawInfo {
                 setBitInTypedArray(this._uint8SharedBuffer, AttrUInt8ArrayView.BooleanValues, bitIndexForIsVertexPositionInWorld);
             } else {
                 clearBitInTypedArray(this._uint8SharedBuffer, AttrUInt8ArrayView.BooleanValues, bitIndexForIsVertexPositionInWorld);
+            }
+        }
+    }
+
+    /**
+     * @en Native only. The quads of this component's draw info are made anew every frame: it keeps no chunk of a mesh
+     * buffer. The batcher gives the vertices it has this frame (`setVBCount`, four to a quad, written whole at local
+     * positions in `render2dBuffer`) the next places in a buffer of the frame's, in the order things are drawn, so a run
+     * of such draw infos with one material and texture is one draw however many there are. The batcher multiplies the
+     * vertices' alpha by the node's opacity (its own, its component color's and its parents'), so they are written
+     * without it. Default vertex format only.
+     * @zh 仅原生平台。该组件的顶点每帧重新生成，不在网格缓冲中占用固定区块：合批器按绘制顺序把本帧的顶点
+     *（`setVBCount`，每个四边形四个，以本地坐标完整写入 `render2dBuffer`）依次放入当帧的缓冲，
+     * 材质与贴图相同的连续绘制合并为一次。合批器会把顶点的 alpha 乘以节点的不透明度
+     *（节点自身、组件颜色以及各级父节点的），因此写入顶点时不必计入。仅支持默认顶点格式。
+     */
+    public setTransient (transient: boolean): void {
+        if (JSB) {
+            if (transient) {
+                setBitInTypedArray(this._uint8SharedBuffer, AttrUInt8ArrayView.BooleanValues, bitIndexForIsTransient);
+            } else {
+                clearBitInTypedArray(this._uint8SharedBuffer, AttrUInt8ArrayView.BooleanValues, bitIndexForIsTransient);
             }
         }
     }

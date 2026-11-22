@@ -23,6 +23,7 @@
 ****************************************************************************/
 
 #pragma once
+#include <memory>
 #include "2d/renderer/RenderDrawInfo.h"
 #include "2d/renderer/RenderEntity.h"
 #include "2d/renderer/UIMeshBuffer.h"
@@ -137,6 +138,20 @@ private:
     gfx::DescriptorSetInfo _dsInfo;
 
     UIMeshBufferMap _meshBuffersMap;
+
+    // The vertices of transient draw infos (RenderDrawInfo::isTransient): filled from the start every frame, in the
+    // order drawn. Each holds whole quads, whose indices are therefore the same every frame.
+    struct TransientBuffer {
+        UIMeshBuffer meshBuffer;
+        ccstd::vector<float> vertices;
+        ccstd::vector<uint16_t> indices;
+    };
+    void handleTransientDraw(RenderEntity* entity, RenderDrawInfo* drawInfo);
+    UIMeshBuffer* acquireTransientBuffer(uint32_t vertexCount);
+    void resetTransientBuffers();
+    ccstd::vector<std::unique_ptr<TransientBuffer>> _transientBuffers;
+    // The one being filled this frame.
+    size_t _transientBufferIndex{0};
 
     // DefaultAttribute
     ccstd::vector<gfx::Attribute> _attributes{

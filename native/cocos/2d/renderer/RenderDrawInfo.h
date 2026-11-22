@@ -120,6 +120,17 @@ public:
         return _drawInfoAttrs._isVertexPositionInWorld != 0;
     }
 
+    /**
+     * A component's draw info whose quads are made anew every frame: it keeps no place in a mesh buffer. The batcher
+     * gives the vertices it has this frame (getVbCount, four to a quad, at local positions in its render2d buffer)
+     * the next places in a buffer of the frame's, in the order things are drawn, so that a run of such draw infos
+     * with one material and texture is one draw however many they are. Their alpha is multiplied by the node's
+     * opacity there (its own, its component's color's and its parents').
+     */
+    inline bool isTransient() const {
+        return _drawInfoAttrs._isTransient != 0;
+    }
+
     inline uint8_t getStride() const { return _drawInfoAttrs._stride; }
     inline void setStride(uint8_t stride) {
         _drawInfoAttrs._stride = stride;
@@ -240,6 +251,7 @@ public:
         _drawInfoAttrs._dataHash = 0;
         _drawInfoAttrs._vertDirty = false;
         _drawInfoAttrs._isMeshBuffer = false;
+        _drawInfoAttrs._isTransient = false;
 
         _vbBuffer = nullptr;
         _ibBuffer = nullptr;
@@ -264,7 +276,8 @@ private:
         bool _vertDirty{false};
         uint8_t _isMeshBuffer : 1;
         uint8_t _isVertexPositionInWorld : 1;
-        uint8_t _padding : 6;
+        uint8_t _isTransient : 1;
+        uint8_t _padding : 5;
         uint8_t _stride{0};
         uint16_t _bufferId{0};
         uint16_t _accId{0};

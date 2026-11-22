@@ -38,6 +38,11 @@ namespace {
 const bool ENABLE_SORTING_2D = true;
 int32_t sorting2DCount{0};
 
+// Transient draw infos have the default layout, a position, a place in the texture and a color: nine floats.
+constexpr uint32_t TRANSIENT_STRIDE = 9;
+// Whole quads, as many as 16-bit indices reach.
+constexpr uint32_t TRANSIENT_VERTICES = 65532;
+
 CC_FORCE_INLINE void fillIndexBuffers(RenderDrawInfo* drawInfo) { // NOLINT(readability-convert-member-functions-to-static)
     uint16_t* ib = drawInfo->getIDataBuffer();
 
@@ -184,6 +189,41 @@ void Batcher2d::fillBuffersAndMergeBatches() {
         }
         index = count;
     }
+}
+
+UIMeshBuffer* Batcher2d::acquireTransientBuffer(uint32_t vertexCount) {
+    if (_transientBufferIndex < _transientBuffers.size() &&
+        _transientBuffers[_transientBufferIndex]->meshBuffer.getVertexOffset() + vertexCount > TRANSIENT_VERTICES) {
+        ++_transientBufferIndex;
+    }
+    if (_transientBufferIndex == _transientBuffers.size()) {
+        auto buffer = std::make_unique<TransientBuffer>();
+        buffer->vertices.resize(static_cast<size_t>(TRANSIENT_VERTICES) * TRANSIENT_STRIDE);
+        buffer->indices.resize(TRANSIENT_VERTICES / 4 * 6);
+        uint16_t* index = buffer->indices.data();
+        for (uint32_t vertex = 0; vertex < TRANSIENT_VERTICES; vertex += 4) {
+            *index++ = static_cast<uint16_t>(vertex);
+            *index++ = static_cast<uint16_t>(vertex + 1);
+            *index++ = static_cast<uint16_t>(vertex + 2);
+            *index++ = static_cast<uint16_t>(vertex + 1);
+            *index++ = static_cast<uint16_t>(vertex + 3);
+            *index++ = static_cast<uint16_t>(vertex + 2);
+        }
+        buffer->meshBuffer.setVData(buffer->vertices.data());
+        buffer->meshBuffer.setIData(buffer->indices.data());
+        buffer->meshBuffer.initialize(ccstd::vector<gfx::Attribute>(_attributes), true);
+        _transientBuffers.emplace_back(std::move(buffer));
+    }
+    return &_transientBuffers[_transientBufferIndex]->meshBuffer;
+}
+
+void Batcher2d::resetTransientBuffers() {
+    for (auto& buffer : _transientBuffers) {
+        buffer->meshBuffer.reset();
+        buffer->meshBuffer.setVertexOffset(0);
+        buffer->meshBuffer.setByteOffset(0);
+    }
+    _transientBufferIndex = 0;
 }
 
 void Batcher2d::handleUIRenderer(RenderEntity* entity) { // NOLINT(misc-no-recursion)
@@ -373,6 +413,83 @@ CC_FORCE_INLINE void Batcher2d::handleComponentDraw(RenderEntity* entity, Render
     }
 }
 
+CC_FORCE_INLINE void Batcher2d::handleTransientDraw(RenderEntity* entity, RenderDrawInfo* drawInfo) {
+    const uint32_t vertexCount = drawInfo->getVbCount() & ~3U;
+    CC_ASSERT(drawInfo->getStride() == TRANSIENT_STRIDE);
+    if (vertexCount == 0 || vertexCount > TRANSIENT_VERTICES || drawInfo->getStride() != TRANSIENT_STRIDE) {
+        return;
+    }
+
+    entity->setEnumStencilStage(_stencilManager->getStencilStage());
+    const auto stage = static_cast<StencilStage>(entity->getStencilStage());
+    Node* node = entity->getNode();
+    const uint32_t layer = node->getLayer();
+    Material* material = drawInfo->getMaterial();
+    gfx::Texture* texture = drawInfo->getTexture();
+    gfx::Sampler* sampler = drawInfo->getSampler();
+    UIMeshBuffer* buffer = acquireTransientBuffer(vertexCount);
+
+    // The batch under way goes on while this one is drawn the same way from the same buffer: its quads follow the
+    // last one's there. A component's own batch is never from this buffer, and ends here.
+    if (_currMeshBuffer != buffer || _currDrawInfo == nullptr || _currMaterial != material || _currTexture != texture ||
+        _currSampler != sampler || _currStencilStage != stage || _currLayer != layer) {
+        generateBatch(_currEntity, _currDrawInfo);
+
+        _currMeshBuffer = buffer;
+        _indexStart = buffer->getIndexOffset();
+        // No component's hash, so the next component's draw info starts a batch of its own.
+        _currHash = 0;
+        _currMaterial = material;
+        _currStencilStage = stage;
+        _currLayer = layer;
+        _currEntity = entity;
+        _currDrawInfo = drawInfo;
+        _currTexture = texture;
+        _currSampler = sampler;
+        _currSamplerHash = sampler == nullptr ? 0 : sampler->getHash();
+        // generateBatch reads the batch's buffer from the draw info that began it.
+        drawInfo->setMeshBuffer(buffer);
+    }
+
+    const Mat4& matrix = node->getWorldMatrix();
+    const uint32_t vertexOffset = buffer->getVertexOffset();
+    float* vertex = buffer->getVData() + static_cast<size_t>(vertexOffset) * TRANSIENT_STRIDE;
+    static_assert(sizeof(Render2dLayout) == TRANSIENT_STRIDE * sizeof(float));
+    const float* m = matrix.m;
+    if (m[3] == 0.F && m[7] == 0.F && m[11] == 0.F && m[15] == 1.F) {
+        // A node's matrix as good as always: no perspective. Each place is then worked out here as
+        // Vec3::transformMat4 works it out, to the same value, without a call for every vertex.
+        const auto* local = reinterpret_cast<const float*>(drawInfo->getRender2dLayout(0));
+        for (uint32_t i = 0; i < vertexCount; ++i, vertex += TRANSIENT_STRIDE, local += TRANSIENT_STRIDE) {
+            const float x = local[0];
+            const float y = local[1];
+            const float z = local[2];
+            vertex[0] = x * m[0] + y * m[4] + z * m[8] + m[12];
+            vertex[1] = x * m[1] + y * m[5] + z * m[9] + m[13];
+            vertex[2] = x * m[2] + y * m[6] + z * m[10] + m[14];
+            memcpy(vertex + 3, local + 3, (TRANSIENT_STRIDE - 3) * sizeof(float));
+        }
+    } else {
+        for (uint32_t i = 0; i < vertexCount; ++i, vertex += TRANSIENT_STRIDE) {
+            const Render2dLayout* local = drawInfo->getRender2dLayout(i * TRANSIENT_STRIDE);
+            reinterpret_cast<Vec3*>(vertex)->transformMat4(local->position, matrix);
+            memcpy(vertex + 3, &local->uv, (TRANSIENT_STRIDE - 3) * sizeof(float));
+        }
+    }
+    // The vertices have colors of their own, which take the node's opacity as a component's color does: the walk
+    // has just worked it out, so whoever writes them need not climb the node's parents for it.
+    const float opacity = node->_getFinalOpacity();
+    if (opacity != 1.F) {
+        float* alpha = buffer->getVData() + static_cast<size_t>(vertexOffset) * TRANSIENT_STRIDE + (TRANSIENT_STRIDE - 1);
+        for (uint32_t i = 0; i < vertexCount; ++i, alpha += TRANSIENT_STRIDE) {
+            *alpha *= opacity;
+        }
+    }
+    buffer->setVertexOffset(vertexOffset + vertexCount);
+    buffer->setByteOffset((vertexOffset + vertexCount) * TRANSIENT_STRIDE * sizeof(float));
+    buffer->setIndexOffset((vertexOffset + vertexCount) / 4 * 6);
+}
+
 CC_FORCE_INLINE void Batcher2d::handleModelDraw(RenderEntity* entity, RenderDrawInfo* drawInfo) {
     generateBatch(_currEntity, _currDrawInfo);
     resetRenderStates();
@@ -455,7 +572,11 @@ CC_FORCE_INLINE void Batcher2d::handleDrawInfo(RenderEntity* entity, RenderDrawI
 
     switch (drawInfoType) {
         case RenderDrawInfoType::COMP:
-            handleComponentDraw(entity, drawInfo, node);
+            if (drawInfo->isTransient()) {
+                handleTransientDraw(entity, drawInfo);
+            } else {
+                handleComponentDraw(entity, drawInfo, node);
+            }
             break;
         case RenderDrawInfoType::MODEL:
             handleModelDraw(entity, drawInfo);
@@ -661,6 +782,10 @@ void Batcher2d::uploadBuffers() {
             buffer->reset();
         }
     }
+    for (auto& buffer : _transientBuffers) {
+        buffer->meshBuffer.uploadBuffers();
+    }
+    resetTransientBuffers();
     updateDescriptorSet();
 }
 
@@ -685,6 +810,7 @@ void Batcher2d::reset() {
         }
     }
     // meshBuffer cannot clear because it is not transported at every frame.
+    resetTransientBuffers();
 
     _currMeshBuffer = nullptr;
     _indexStart = 0;
