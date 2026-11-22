@@ -1175,7 +1175,10 @@ Object.defineProperty(nodeProto, 'active', {
         return (this._sharedUint8Arr[0] & 0x02) !== 0; // Uint8, 0:1, active
     },
     set(v) {
-        this.setActive(!!v);
+        // As it is already, there is nothing to tell the native node, which would find the same: the test costs far
+        // less than the call does, for code that sets it every frame.
+        const active = !!v;
+        if (active !== ((this._sharedUint8Arr[0] & 0x02) !== 0)) this.setActive(active);
     },
 });
 
