@@ -117,6 +117,8 @@ private:
     cc::Vec2 _viewLogicalSize{0, 0};
     bool _needRestart{false};
     bool _inited{false};
+    // Its window is minimized or hidden: nothing is drawn, so no present paces the loop (tick).
+    bool _windowHidden{false};
 
     // Some global objects.
     FileUtils *_fs{nullptr};

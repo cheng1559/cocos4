@@ -123,6 +123,8 @@ protected:
     MessageQueue *_mainMessageQueue{nullptr};
 
     uint32_t _currentIndex = 0U;
+    // A frame sync written that no present has handed to the render thread yet: another would only wait behind it.
+    bool _frameSyncPending{false};
 #if CC_USE_XR
     Semaphore _frameBoundarySemaphore{0};
 #else

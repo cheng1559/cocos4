@@ -23,6 +23,7 @@
 ****************************************************************************/
 
 #include "engine/Engine.h"
+#include <algorithm>
 #include <cstdlib>
 #include <functional>
 #include <memory>
@@ -296,11 +297,15 @@ void Engine::tick() {
         // iOS/macOS use its own fps limitation algorithm.
         // Windows for Editor should not sleep,because Editor call tick function synchronously
 #if (CC_PLATFORM == CC_PLATFORM_ANDROID || (CC_PLATFORM == CC_PLATFORM_WINDOWS && !CC_EDITOR) || CC_PLATFORM == CC_PLATFORM_OHOS || CC_PLATFORM == CC_PLATFORM_OPENHARMONY || CC_PLATFORM == CC_PLATFORM_MACOS)
-        if (dtNS < static_cast<double>(_preferredNanosecondsPerFrame)) {
+        // A present waits for the frame before it, which paces a loop whose preferred rate is unbounded (Infinity). With
+        // its window minimized or hidden nothing is presented: the loop goes at most at 60 a second, not as fast as it can.
+        const int64_t preferredNanoseconds = _windowHidden ? std::max<int64_t>(_preferredNanosecondsPerFrame, NANOSECONDS_60FPS)
+                                                           : _preferredNanosecondsPerFrame;
+        if (dtNS < static_cast<double>(preferredNanoseconds)) {
             CC_PROFILE(EngineSleep);
             std::this_thread::sleep_for(
-                std::chrono::nanoseconds(_preferredNanosecondsPerFrame - static_cast<int64_t>(dtNS)));
-            dtNS = static_cast<double>(_preferredNanosecondsPerFrame);
+                std::chrono::nanoseconds(preferredNanoseconds - static_cast<int64_t>(dtNS)));
+            dtNS = static_cast<double>(preferredNanoseconds);
         }
 #endif
 
@@ -346,6 +351,7 @@ bool Engine::redirectWindowEvent(const WindowEvent &ev) {
     switch (ev.type) {
         case WindowEvent::Type::SHOW:
         case WindowEvent::Type::RESTORED:
+            _windowHidden = false;
             emit<EngineStatusChange>(ON_RESUME);
 #if CC_PLATFORM == CC_PLATFORM_WINDOWS
             events::WindowRecreated::broadcast(ev.windowId);
@@ -366,6 +372,7 @@ bool Engine::redirectWindowEvent(const WindowEvent &ev) {
         }
         case WindowEvent::Type::HIDDEN:
         case WindowEvent::Type::MINIMIZED:
+            _windowHidden = true;
             emit<EngineStatusChange>(ON_PAUSE);
 #if CC_PLATFORM == CC_PLATFORM_WINDOWS
             events::WindowDestroy::broadcast(ev.windowId);

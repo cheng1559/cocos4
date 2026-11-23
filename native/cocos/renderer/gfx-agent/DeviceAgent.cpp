@@ -165,6 +165,7 @@ void DeviceAgent::present() {
 
         MessageQueue::freeChunksInFreeQueue(_mainMessageQueue);
         _mainMessageQueue->finishWriting();
+        _frameSyncPending = false;
         _currentIndex = (_currentIndex + 1) % MAX_FRAME_INDEX;
         _frameBoundarySemaphore.wait();
     }
@@ -442,11 +443,16 @@ void DeviceAgent::presentSignal() {
 void DeviceAgent::presentWait() {
     MessageQueue::freeChunksInFreeQueue(_mainMessageQueue);
     _mainMessageQueue->finishWriting();
+    _frameSyncPending = false;
     _currentIndex = (_currentIndex + 1) % MAX_FRAME_INDEX;
     _frameBoundarySemaphore.wait();
 }
 
 void DeviceAgent::frameSync() {
+    // What is written goes to the render thread with a present. Without one (a minimized window draws nothing) the loop
+    // goes on ticking, and each tick's sync would pile up behind the last, never read: one is enough.
+    if (_frameSyncPending) return;
+    _frameSyncPending = true;
     ENQUEUE_MESSAGE_1(
         _mainMessageQueue, FrameSync,
         actor, _actor,
