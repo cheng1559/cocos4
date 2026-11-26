@@ -29,6 +29,12 @@
 #include "platform/ios/IOSPlatform.h"
 #include "platform/interfaces/modules/IScreen.h"
 
+namespace {
+UIView *rootView() {
+    return UIApplication.sharedApplication.delegate.window.rootViewController.view;
+}
+} // namespace
+
 namespace cc {
 
 SystemWindow::SystemWindow(uint32_t windowId, void *externalHandle)
@@ -48,12 +54,14 @@ void SystemWindow::closeWindow() {
 }
 
 uintptr_t SystemWindow::getWindowHandle() const {
-    return reinterpret_cast<uintptr_t>(UIApplication.sharedApplication.delegate.window.rootViewController.view);
+    return reinterpret_cast<uintptr_t>(rootView());
 }
 
 SystemWindow::Size SystemWindow::getViewSize() const {
     auto dpr = BasePlatform::getPlatform()->getInterface<IScreen>()->getDevicePixelRatio();
-    CGRect bounds = [[UIScreen mainScreen] bounds];
+    // The view, not the screen: an iPad window can be smaller than the screen.
+    UIView *view = rootView();
+    CGRect bounds = view ? view.bounds : [[UIScreen mainScreen] bounds];
     return Size{static_cast<float>(bounds.size.width * dpr), static_cast<float>(bounds.size.height * dpr)};
 }
 
