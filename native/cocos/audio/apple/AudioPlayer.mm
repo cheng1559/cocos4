@@ -33,7 +33,9 @@
 #include "audio/apple/AudioCache.h"
 #include "audio/apple/AudioDecoder.h"
 #include "audio/apple/AudioPlayer.h"
+#include "audio/include/AudioEngine.h"
 #include "base/memory/Memory.h"
+#include "base/std/container/vector.h"
 #include "platform/FileUtils.h"
 
 #ifdef VERY_VERY_VERBOSE_LOGGING
@@ -60,7 +62,7 @@ AudioPlayer::~AudioPlayer() {
     destroy();
 
     if (_streamingSource) {
-        alDeleteBuffers(QUEUEBUFFER_NUM, _bufferIds);
+        alDeleteBuffers(bufferCount(), _bufferIds);
     }
 }
 
@@ -111,11 +113,11 @@ void AudioPlayer::destroy() {
                 alGetSourcei(_alSource, AL_SOURCE_STATE, &sourceState);
                 if (sourceState == AL_PLAYING) {
                     alGetSourcei(_alSource, AL_BUFFERS_PROCESSED, &bufferProcessed);
-                    while (bufferProcessed < QUEUEBUFFER_NUM) {
+                    while (bufferProcessed < bufferCount()) {
                         std::this_thread::sleep_for(std::chrono::milliseconds(2));
                         alGetSourcei(_alSource, AL_BUFFERS_PROCESSED, &bufferProcessed);
                     }
-                    alSourceUnqueueBuffers(_alSource, QUEUEBUFFER_NUM, _bufferIds);
+                    alSourceUnqueueBuffers(_alSource, bufferCount(), _bufferIds);
                     CHECK_AL_ERROR_DEBUG();
                 }
                 ALOGVV("UnqueueBuffers Before alSourceStop");
@@ -234,6 +236,65 @@ bool AudioPlayer::play2d() {
 
     _play2dMutex.unlock();
     return ret;
+}
+
+bool AudioPlayer::playStream() {
+    std::lock_guard<std::mutex> lock(_play2dMutex);
+    const uint32_t sampleRate = _source->getSampleRate();
+    alSourcei(_alSource, AL_BUFFER, 0);
+    alSourcef(_alSource, AL_PITCH, _pitch);
+    alSourcef(_alSource, AL_GAIN, _volume);
+    alSourcei(_alSource, AL_LOOPING, AL_FALSE);
+    alGenBuffers(STREAM_BUFFER_NUM, _bufferIds);
+    if (alGetError() != AL_NO_ERROR) {
+        return false;
+    }
+    _streamingSource = true;
+    ccstd::vector<int16_t> data(static_cast<size_t>(STREAM_BUFFER_FRAMES) * 2);
+    for (int index = 0; index < STREAM_BUFFER_NUM; ++index) {
+        _source->read(data.data(), STREAM_BUFFER_FRAMES);
+        alBufferData(_bufferIds[index], AL_FORMAT_STEREO16, data.data(), static_cast<ALsizei>(data.size() * sizeof(int16_t)), static_cast<ALsizei>(sampleRate));
+    }
+    alSourceQueueBuffers(_alSource, STREAM_BUFFER_NUM, _bufferIds);
+    alSourcePlay(_alSource);
+    if (alGetError() != AL_NO_ERROR) {
+        return false;
+    }
+    _rotateBufferThread = ccnew std::thread(&AudioPlayer::streamThread, this);
+    _ready = true;
+    return true;
+}
+
+void AudioPlayer::streamThread() {
+    const uint32_t sampleRate = _source->getSampleRate();
+    ccstd::vector<int16_t> data(static_cast<size_t>(STREAM_BUFFER_FRAMES) * 2);
+    const auto wait = std::chrono::milliseconds(STREAM_REFILL_MS);
+    while (!_isDestroyed) {
+        ALint sourceState = 0;
+        alGetSourcei(_alSource, AL_SOURCE_STATE, &sourceState);
+        // A source that played its queue dry stopped (a busy device, App Nap): refill it and play on, for a stream
+        // ends only when stopped. AudioEngineImpl::update keeps it while this thread runs.
+        if (sourceState == AL_PLAYING || sourceState == AL_STOPPED) {
+            ALint processed = 0;
+            alGetSourcei(_alSource, AL_BUFFERS_PROCESSED, &processed);
+            for (; processed > 0; --processed) {
+                ALuint bufferId = 0;
+                alSourceUnqueueBuffers(_alSource, 1, &bufferId);
+                _source->read(data.data(), STREAM_BUFFER_FRAMES);
+                alBufferData(bufferId, AL_FORMAT_STEREO16, data.data(), static_cast<ALsizei>(data.size() * sizeof(int16_t)), static_cast<ALsizei>(sampleRate));
+                alSourceQueueBuffers(_alSource, 1, &bufferId);
+            }
+            if (sourceState == AL_STOPPED && !_streamPaused) {
+                alSourcePlay(_alSource);
+            }
+        }
+        std::unique_lock<std::mutex> lk(_sleepMutex);
+        if (_isDestroyed) {
+            break;
+        }
+        _sleepCondition.wait_for(lk, wait);
+    }
+    _isRotateThreadExited = true;
 }
 
 // rotateBufferThread is used to rotate alBufferData for _alSource when playing big audio file

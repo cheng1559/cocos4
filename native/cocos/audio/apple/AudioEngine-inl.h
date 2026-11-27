@@ -45,6 +45,7 @@ public:
     bool init();
     static bool initDecoder();
     int play2d(const ccstd::string &fileFullPath, bool loop, float volume);
+    int playStream(const std::shared_ptr<AudioStreamSource> &source, float volume);
     void setVolume(int audioID, float volume);
     bool setPitch(int audioID, float pitch);
     void setLoop(int audioID, bool loop);

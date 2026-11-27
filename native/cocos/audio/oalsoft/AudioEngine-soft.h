@@ -49,6 +49,7 @@ public:
     // Does not require an OpenAL device. Safe to call when init() failed.
     static bool initDecoder();
     int play2d(const ccstd::string &filePath, bool loop, float volume);
+    int playStream(const std::shared_ptr<AudioStreamSource> &source, float volume);
     void setVolume(int audioID, float volume);
     bool setPitch(int audioID, float pitch);
     void setLoop(int audioID, bool loop);
@@ -72,6 +73,8 @@ public:
 private:
     bool recoverDevice(float dt);
     bool checkAudioIdValid(int audioID);
+    // A free source, or 0 when every one is in use.
+    ALuint freeSource();
     void play2dImpl(AudioCache *cache, int audioID);
 
     ALuint _alSources[MAX_AUDIOINSTANCES];

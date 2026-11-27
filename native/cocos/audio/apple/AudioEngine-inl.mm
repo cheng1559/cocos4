@@ -322,6 +322,33 @@ int AudioEngineImpl::play2d(const ccstd::string &filePath, bool loop, float volu
     return _currentAudioID++;
 }
 
+int AudioEngineImpl::playStream(const std::shared_ptr<AudioStreamSource> &source, float volume) {
+    const ALuint alSource = s_ALDevice ? findValidSource() : AL_INVALID;
+    if (alSource == AL_INVALID) {
+        return AudioEngine::INVALID_AUDIO_ID;
+    }
+    auto *player = ccnew AudioPlayer;
+    player->_alSource = alSource;
+    player->_loop = false;
+    player->_volume = volume;
+    player->_source = source;
+    if (!player->playStream()) {
+        delete player;
+        _unusedSourcesPool.push_back(alSource);
+        return AudioEngine::INVALID_AUDIO_ID;
+    }
+    _threadMutex.lock();
+    _audioPlayers[_currentAudioID] = player;
+    _threadMutex.unlock();
+    if (_lazyInitLoop) {
+        _lazyInitLoop = false;
+        if (auto sche = _scheduler.lock()) {
+            sche->schedule(CC_CALLBACK_1(AudioEngineImpl::update, this), this, 0.05f, false, "AudioEngine");
+        }
+    }
+    return _currentAudioID++;
+}
+
 void AudioEngineImpl::play2dImpl(AudioCache *cache, int audioID) {
     //Note: It may be in sub thread or main thread :(
     if (!*cache->_isDestroyed && cache->_state == AudioCache::State::READY) {
@@ -413,6 +440,7 @@ bool AudioEngineImpl::pause(int audioID) {
         return false;
     }
     bool ret = true;
+    _audioPlayers[audioID]->_streamPaused = true;
     alSourcePause(_audioPlayers[audioID]->_alSource);
 
     auto error = alGetError();
@@ -429,6 +457,7 @@ bool AudioEngineImpl::resume(int audioID) {
         return false;
     }
     bool ret = true;
+    _audioPlayers[audioID]->_streamPaused = false;
     alSourcePlay(_audioPlayers[audioID]->_alSource);
 
     auto error = alGetError();
@@ -465,7 +494,7 @@ float AudioEngineImpl::getDuration(int audioID) {
         return 0.0f;
     }
     auto player = _audioPlayers[audioID];
-    if (player->_ready) {
+    if (player->_ready && player->_audioCache) {
         return player->_audioCache->_duration;
     } else {
         return AudioEngine::TIME_UNKNOWN;
@@ -488,7 +517,7 @@ float AudioEngineImpl::getCurrentTime(int audioID) {
     }
     float ret = 0.0f;
     auto player = _audioPlayers[audioID];
-    if (player->_ready) {
+    if (player->_ready && player->_audioCache) {
         if (player->_streamingSource) {
             ret = player->getTime();
         } else {
@@ -510,6 +539,9 @@ bool AudioEngineImpl::setCurrentTime(int audioID, float time) {
     }
     bool ret = false;
     auto player = _audioPlayers[audioID];
+    if (!player->_audioCache) {
+        return false; // A stream has no time.
+    }
 
     do {
         if (!player->_ready) {

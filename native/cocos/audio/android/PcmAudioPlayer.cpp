@@ -43,11 +43,14 @@ PcmAudioPlayer::~PcmAudioPlayer() {
     delete _track;
 }
 
-bool PcmAudioPlayer::prepare(const ccstd::string &url, const PcmData &decResult) {
+bool PcmAudioPlayer::prepare(const ccstd::string &url, const PcmData &decResult, const std::shared_ptr<AudioStreamSource> &source) {
     _url = url;
     _decResult = decResult;
 
     _track = ccnew Track(_decResult);
+    if (source) {
+        _track->setStreamSource(source);
+    }
 
     std::thread::id callerThreadId = _callerThreadUtils->getCallerThreadId();
 

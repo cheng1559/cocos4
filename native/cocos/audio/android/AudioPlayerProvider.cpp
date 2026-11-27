@@ -39,6 +39,7 @@
 #include "audio/android/ICallerThreadUtils.h"
 #include "audio/android/PcmAudioPlayer.h"
 #include "audio/android/utils/Utils.h"
+#include "audio/include/AudioEngine.h"
 #include "base/ThreadPool.h"
 #include "base/memory/Memory.h"
 #if CC_PLATFORM == CC_PLATFORM_ANDROID
@@ -445,6 +446,22 @@ void AudioPlayerProvider::clearPcmCache(const ccstd::string &audioFilePath) {
 void AudioPlayerProvider::clearAllPcmCaches() {
     std::lock_guard<std::mutex> lck(_pcmCacheMutex);
     _pcmCache.clear();
+}
+
+IAudioPlayer *AudioPlayerProvider::getStreamPlayer(const std::shared_ptr<AudioStreamSource> &source) {
+    if (_mixController == nullptr) {
+        return nullptr;
+    }
+    // The mixer takes every track as 16-bit stereo; this gives it the rate.
+    PcmData format;
+    format.pcmBuffer = std::make_shared<ccstd::vector<char>>();
+    format.numChannels = 2;
+    format.sampleRate = static_cast<int>(source->getSampleRate());
+    format.bitsPerSample = 16;
+    format.containerSize = 16;
+    auto *player = ccnew PcmAudioPlayer(_mixController, _callerThreadUtils);
+    player->prepare("<stream>", format, source);
+    return player;
 }
 
 PcmAudioPlayer *AudioPlayerProvider::obtainPcmAudioPlayer(const ccstd::string &url,

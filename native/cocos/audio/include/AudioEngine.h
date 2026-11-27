@@ -28,6 +28,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include "audio/include/AudioDef.h"
 #include "audio/include/Export.h"
 #include "base/Macros.h"
@@ -47,6 +48,21 @@
  */
 
 namespace cc {
+/**
+ * @class AudioStreamSource
+ *
+ * @brief Sound made as it plays, for AudioEngine::playStream: the engine asks it for each next stretch of frames on a
+ * thread of its own, a few tens of milliseconds ahead of the output.
+ * @js NA
+ */
+class EXPORT_DLL AudioStreamSource {
+public:
+    virtual ~AudioStreamSource() = default;
+    virtual uint32_t getSampleRate() const = 0;
+    /** Fills `out` with `frames` frames of interleaved 16-bit stereo. */
+    virtual void read(int16_t *out, uint32_t frames) = 0;
+};
+
 /**
  * @class AudioProfile
  *
@@ -125,6 +141,14 @@ public:
      * @see `AudioProfile`
      */
     static int play2d(const ccstd::string &filePath, bool loop = false, float volume = 1.0F, const AudioProfile *profile = nullptr);
+
+    /**
+     * Plays a stream: sound `source` makes as it plays, until stopped. It pauses, resumes, stops and takes a volume
+     * by its audio ID as a sound played by play2d does; it has no duration, time or loop.
+     *
+     * @return An audio ID, or INVALID_AUDIO_ID when this platform has no streams or the instances are used up.
+     */
+    static int playStream(const std::shared_ptr<AudioStreamSource> &source, float volume = 1.0F);
 
     /** 
      * Sets whether an audio instance loop or not.

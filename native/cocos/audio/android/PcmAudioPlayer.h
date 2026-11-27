@@ -36,7 +36,8 @@ class AudioMixerController;
 
 class PcmAudioPlayer : public IAudioPlayer {
 public:
-    bool prepare(const ccstd::string &url, const PcmData &decResult);
+    // With a source, a stream (AudioEngine::playStream): decResult then only gives its format.
+    bool prepare(const ccstd::string &url, const PcmData &decResult, const std::shared_ptr<AudioStreamSource> &source = nullptr);
 
     // Override Functions Begin
     virtual int getId() const override { return _id; };

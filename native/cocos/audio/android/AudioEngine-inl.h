@@ -31,6 +31,7 @@
     #include <SLES/OpenSLES_Platform.h>
 #endif
 #include <functional>
+#include <memory>
 #include "audio/include/AudioDef.h"
 #include "base/RefCounted.h"
 #include "base/Utils.h"
@@ -48,6 +49,7 @@ class IAudioPlayer;
 class AudioPlayerProvider;
 
 class AudioEngineImpl;
+class AudioStreamSource;
 
 class AudioEngineImpl : public RefCounted {
 public:
@@ -57,6 +59,7 @@ public:
     bool init();
     static bool initDecoder();
     int play2d(const ccstd::string &filePath, bool loop, float volume);
+    int playStream(const std::shared_ptr<AudioStreamSource> &source, float volume);
     void setVolume(int audioID, float volume);
     bool setPitch(int audioID, float pitch);
     void setLoop(int audioID, bool loop);

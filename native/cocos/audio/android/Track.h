@@ -30,9 +30,13 @@
 #include "audio/android/PcmData.h"
 
 #include <functional>
+#include <memory>
 #include <mutex>
+#include "base/std/container/vector.h"
 
 namespace cc {
+
+class AudioStreamSource;
 
 class Track : public PcmBufferProvider, public IVolumeProvider {
 public:
@@ -54,7 +58,12 @@ public:
 
     inline State getPrevState() const { return _prevState; };
 
-    inline bool isPlayOver() const { return _state == State::PLAYING && _nextFrame >= _numFrames; };
+    inline bool isPlayOver() const { return !_source && _state == State::PLAYING && _nextFrame >= _numFrames; };
+
+    // A stream (AudioEngine::playStream): the mixer's frames come from `source` as it asks for them, and it is never over.
+    void setStreamSource(const std::shared_ptr<AudioStreamSource> &source) { _source = source; }
+    status_t getNextBuffer(Buffer *buffer, int64_t pts = kInvalidPTS) override;
+    void releaseBuffer(Buffer *buffer) override;
     inline void setName(int name) { _name = name; };
     inline int getName() const { return _name; };
 
@@ -90,6 +99,8 @@ private:
 
 private:
     PcmData _pcmData;
+    std::shared_ptr<AudioStreamSource> _source;
+    ccstd::vector<int16_t> _streamFrames;
     State _prevState;
     State _state;
     std::mutex _stateMutex;

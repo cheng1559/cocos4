@@ -26,10 +26,13 @@
 #pragma once
 
 #include "audio/apple/AudioMacros.h"
+#include "audio/include/AudioDef.h"
 #include "base/Macros.h"
 
 #include <OpenAL/al.h>
+#include <atomic>
 #include <condition_variable>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include "base/std/container/string.h"
@@ -37,6 +40,7 @@
 namespace cc {
 class AudioCache;
 class AudioEngineImpl;
+class AudioStreamSource;
 
 class AudioPlayer {
 public:
@@ -54,8 +58,15 @@ protected:
     void setCache(AudioCache *cache);
     void rotateBufferThread(int offsetFrame);
     bool play2d();
+    // A stream (AudioEngine::playStream) instead of a file: its source fills the buffers, and it has no cache.
+    bool playStream();
+    void streamThread();
+    int bufferCount() const { return _source ? STREAM_BUFFER_NUM : QUEUEBUFFER_NUM; }
 
     AudioCache *_audioCache;
+    std::shared_ptr<AudioStreamSource> _source;
+    // Paused by AudioEngine::pause: a stream that ran dry is not played on.
+    std::atomic<bool> _streamPaused{false};
 
     float _volume;
     float _pitch;
@@ -70,7 +81,8 @@ protected:
     //play by circular buffer
     float _currTime;
     bool _streamingSource;
-    ALuint _bufferIds[QUEUEBUFFER_NUM];
+    // A file's QUEUEBUFFER_NUM buffers, or a stream's STREAM_BUFFER_NUM.
+    ALuint _bufferIds[QUEUEBUFFER_NUM > STREAM_BUFFER_NUM ? QUEUEBUFFER_NUM : STREAM_BUFFER_NUM];
     std::thread *_rotateBufferThread;
     std::condition_variable _sleepCondition;
     std::mutex _sleepMutex;

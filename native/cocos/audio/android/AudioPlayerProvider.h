@@ -42,6 +42,7 @@ class UrlAudioPlayer;
 class AudioMixerController;
 class ICallerThreadUtils;
 class AssetFd;
+class AudioStreamSource;
 class LegacyThreadPool;
 
 class AudioPlayerProvider {
@@ -61,6 +62,8 @@ public:
     virtual ~AudioPlayerProvider();
     bool isFileCached(const ccstd::string &audioFilePath);
     IAudioPlayer *getAudioPlayer(const ccstd::string &audioFilePath);
+    // A stream (AudioEngine::playStream), mixed with the effects; nullptr where there is no mixer.
+    IAudioPlayer *getStreamPlayer(const std::shared_ptr<AudioStreamSource> &source);
     bool getPcmHeader(const ccstd::string &audioFilePath, PCMHeader &header);
     bool getPcmData(const ccstd::string &audioFilePath, PcmData &data);
     using PreloadCallback = std::function<void(bool, PcmData)>;

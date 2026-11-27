@@ -289,6 +289,30 @@ int AudioEngineImpl::play2d(const ccstd::string &filePath, bool loop, float volu
     return audioId;
 }
 
+int AudioEngineImpl::playStream(const std::shared_ptr<AudioStreamSource> &source, float volume) {
+    if (_audioPlayerProvider == nullptr) {
+        return AudioEngine::INVALID_AUDIO_ID;
+    }
+    auto *player = _audioPlayerProvider->getStreamPlayer(source);
+    if (player == nullptr) {
+        return AudioEngine::INVALID_AUDIO_ID;
+    }
+    const int audioId = _audioIDIndex++;
+    player->setId(audioId);
+    _audioPlayers.insert(std::make_pair(audioId, player));
+    player->setPlayEventCallback([this, player](IAudioPlayer::State state) {
+        if (state != IAudioPlayer::State::STOPPED && state != IAudioPlayer::State::OVER) {
+            return;
+        }
+        const int id = player->getId();
+        AudioEngine::remove(id);
+        _audioPlayers.erase(id);
+    });
+    player->setVolume(volume);
+    player->play();
+    return audioId;
+}
+
 void AudioEngineImpl::setVolume(int audioID, float volume) {
     auto iter = _audioPlayers.find(audioID);
     if (iter != _audioPlayers.end()) {

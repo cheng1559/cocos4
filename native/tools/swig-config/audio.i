@@ -36,6 +36,8 @@
 %ignore cc::AudioEngine::getPCMHeader;
 %ignore cc::AudioEngine::getOriginalPCMBuffer;
 %ignore cc::AudioEngine::getPCMBufferByFormat;
+%ignore cc::AudioEngine::playStream;
+%ignore cc::AudioStreamSource;
 
 
 

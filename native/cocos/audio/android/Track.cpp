@@ -27,6 +27,7 @@
 
 #include "audio/android/Track.h"
 #include "audio/android/cutils/log.h"
+#include "audio/include/AudioEngine.h"
 
 #include <math.h>
 
@@ -41,6 +42,31 @@ Track::~Track() {
     ALOGV("~Track(): %p", this);
 }
 
+status_t Track::getNextBuffer(Buffer *buffer, int64_t pts) {
+    if (!_source) {
+        return PcmBufferProvider::getNextBuffer(buffer, pts);
+    }
+    if (buffer->frameCount == 0) {
+        buffer->raw = nullptr;
+        return NOT_ENOUGH_DATA;
+    }
+    if (_streamFrames.size() < buffer->frameCount * 2) {
+        _streamFrames.resize(buffer->frameCount * 2);
+    }
+    _source->read(_streamFrames.data(), static_cast<uint32_t>(buffer->frameCount));
+    buffer->raw = _streamFrames.data();
+    return NO_ERROR;
+}
+
+void Track::releaseBuffer(Buffer *buffer) {
+    if (!_source) {
+        PcmBufferProvider::releaseBuffer(buffer);
+        return;
+    }
+    buffer->frameCount = 0;
+    buffer->raw = nullptr;
+}
+
 gain_minifloat_packed_t Track::getVolumeLR() {
     float volume = _isAudioFocus ? _volume : 0.0f;
     gain_minifloat_t v = gain_from_float(volume);
@@ -48,12 +74,18 @@ gain_minifloat_packed_t Track::getVolumeLR() {
 }
 
 bool Track::setPosition(float pos) {
+    if (_source) {
+        return false; // A stream has no time.
+    }
     _nextFrame = (size_t)(pos * _numFrames / _pcmData.duration);
     _unrel = 0;
     return true;
 }
 
 float Track::getPosition() const {
+    if (_source) {
+        return 0.0F;
+    }
     return _nextFrame * _pcmData.duration / _numFrames;
 }
 

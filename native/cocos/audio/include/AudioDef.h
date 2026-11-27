@@ -44,3 +44,12 @@ struct PCMHeader {
     uint32_t channelCount{0};
     AudioDataFormat dataFormat{AudioDataFormat::UNKNOWN};
 };
+
+namespace cc {
+// The buffers an OpenAL stream (AudioEngine::playStream) plays through: short ones, topped up often, for what the game
+// changes in a stream to be heard soon. They queue STREAM_BUFFER_NUM * STREAM_BUFFER_FRAMES, 93 ms at 44.1 kHz: on an
+// iPhone, Apple's OpenAL ran a queue of 4 dry about 15 times a second, and one of 6 not at all.
+constexpr int STREAM_BUFFER_NUM = 8;
+constexpr uint32_t STREAM_BUFFER_FRAMES = 512;
+constexpr int STREAM_REFILL_MS = 5;
+} // namespace cc

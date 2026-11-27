@@ -261,6 +261,25 @@ int AudioEngine::play2d(const ccstd::string &filePath, bool loop, float volume, 
     return ret;
 }
 
+int AudioEngine::playStream(const std::shared_ptr<AudioStreamSource> &source, float volume) {
+    // Streams are kept under this name where files are kept under their path.
+    static const ccstd::string STREAM_PATH = "<stream>";
+    if (!source || !isEnabled() || !lazyInit() || sAudioIDInfoMap.size() >= sMaxInstances) {
+        return INVALID_AUDIO_ID;
+    }
+    volume = std::min(std::max(volume, 0.0F), 1.0F);
+    const int ret = sAudioEngineImpl->playStream(source, volume);
+    if (ret != INVALID_AUDIO_ID) {
+        sAudioPathIDMap[STREAM_PATH].push_back(ret);
+        auto &audioRef = sAudioIDInfoMap[ret];
+        audioRef.volume = volume;
+        audioRef.loop = false;
+        audioRef.filePath = &sAudioPathIDMap.find(STREAM_PATH)->first;
+        audioRef.state = AudioState::PLAYING;
+    }
+    return ret;
+}
+
 void AudioEngine::setLoop(int audioID, bool loop) {
     auto it = sAudioIDInfoMap.find(audioID);
     if (it != sAudioIDInfoMap.end() && it->second.loop != loop) {
