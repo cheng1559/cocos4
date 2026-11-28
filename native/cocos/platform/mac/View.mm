@@ -277,6 +277,30 @@ static int MetalViewEventWatch(void* userData, SDL_Event*event) {
         _keyboardEvent.metaKeyActive = false;
 }
 
+/**
+ * The wheel and a trackpad's scroll, in place of SDL's. SDL 2.28 reads deltaY, which a trackpad gives in lines and mostly
+ * as nothing (a 0.7 about every fourth event), so a scroll by it stutters. A trackpad's scrollingDelta is its travel in
+ * points, every event; TRACKPAD_POINTS_PER_NOTCH of them are a wheel notch. A mouse's wheel keeps SDL's whole notches.
+ * The event goes no further, so SDL does not send it as well.
+ */
+- (void)scrollWheel:(NSEvent *)event {
+    // A browser gives the web build a trackpad's travel in points, a notch for each 24 (pal's wheelSensitivityFactor of
+    // 5 over the 120 of a notch), which scrolls too fast; a notch for each 60 is two and a half times slower.
+    constexpr CGFloat TRACKPAD_POINTS_PER_NOTCH = 60;
+    cc::MouseEvent wheel;
+    wheel.type = cc::MouseEvent::Type::WHEEL;
+    wheel.windowId = [self getWindowId];
+    if (event.hasPreciseScrollingDeltas) {
+        wheel.x = static_cast<float>(-event.scrollingDeltaX / TRACKPAD_POINTS_PER_NOTCH);
+        wheel.y = static_cast<float>(event.scrollingDeltaY / TRACKPAD_POINTS_PER_NOTCH);
+    } else {
+        wheel.x = static_cast<float>(event.deltaX > 0 ? floor(-event.deltaX) : ceil(-event.deltaX));
+        wheel.y = static_cast<float>(event.deltaY > 0 ? ceil(event.deltaY) : floor(event.deltaY));
+    }
+    if (wheel.x == 0 && wheel.y == 0) return;
+    cc::events::Mouse::broadcast(wheel);
+}
+
 - (BOOL)acceptsFirstResponder {
     return YES;
 }
