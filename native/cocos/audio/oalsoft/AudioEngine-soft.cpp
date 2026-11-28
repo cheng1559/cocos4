@@ -578,6 +578,14 @@ void AudioEngineImpl::setFinishCallback(int audioID, const std::function<void(in
     _audioPlayers[audioID]->_finishCallbak = callback;
 }
 
+bool AudioEngineImpl::isOutputConnected() {
+    ALCint connected = ALC_TRUE;
+    if (sALDevice) {
+        alcGetIntegerv(sALDevice, ALC_CONNECTED, 1, &connected);
+    }
+    return connected == ALC_TRUE;
+}
+
 bool AudioEngineImpl::recoverDevice(float dt) {
 #if CC_PLATFORM == CC_PLATFORM_WINDOWS
     if (!sALDevice || !sResetDevice) return true;
@@ -635,7 +643,10 @@ void AudioEngineImpl::update(float dt) {
             _threadMutex.unlock();
             delete player;
             _alSourceUsed[alSource] = false;
-        } else if (deviceConnected && player->_ready && sourceState == AL_STOPPED && !player->_source /* a stream ends only when stopped */) {
+        } else if (deviceConnected && player->_ready && sourceState == AL_STOPPED
+                   // A file or a stream whose buffer thread still runs only ran dry; that thread plays it on (a stream
+                   // ends only when stopped, a file once its thread has queued its end).
+                   && !(player->_streamingSource && player->_rotateBufferThread && !player->_isRotateThreadExited)) {
             ccstd::string filePath;
             if (player->_finishCallbak) {
                 auto &audioInfo = AudioEngine::sAudioIDInfoMap[audioID];

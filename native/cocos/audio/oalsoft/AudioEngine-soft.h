@@ -69,6 +69,8 @@ public:
     void update(float dt);
     PCMHeader getPCMHeader(const char *url);
     ccstd::vector<uint8_t> getOriginalPCMBuffer(const char *url, uint32_t channelID);
+    // The device has its output (ALC_EXT_disconnect); one that lost it stops every source. Any thread may ask.
+    static bool isOutputConnected();
 
 private:
     bool recoverDevice(float dt);
