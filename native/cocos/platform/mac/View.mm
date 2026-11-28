@@ -25,6 +25,7 @@
 
 #import "View.h"
 #import <AppKit/NSEvent.h>
+#import <AppKit/NSGestureRecognizer.h>
 #import <AppKit/NSScreen.h>
 #import <AppKit/NSTouch.h>
 #import <QuartzCore/QuartzCore.h>
@@ -48,6 +49,107 @@ static int MetalViewEventWatch(void* userData, SDL_Event*event) {
     }
     return 0;
 }
+
+/**
+ * The fingers on a touch screen. macOS gives a direct touch only to a gesture recognizer. A view that reads the mouse
+ * gets AppKit's emulation instead, where touching and moving at once is a trackpad scroll, so a drag that starts
+ * straight away never reaches the game. The first finger is the left mouse button, as SDL makes a touch on Windows:
+ * the pointer moves to where it lands, presses, drags and lifts. Other fingers are left out. Once this has begun, AppKit
+ * sends the view no emulated mouse events for the touch; a mouse or trackpad reaches the view as before.
+ */
+@interface ViewTouchRecognizer : NSGestureRecognizer
+@end
+
+@implementation ViewTouchRecognizer {
+    id _finger;
+    NSPoint _point;
+}
+
+- (instancetype)init {
+    if (self = [super initWithTarget:nil action:nil]) {
+        self.allowedTouchTypes = NSTouchTypeMaskDirect;
+        self.delaysPrimaryMouseButtonEvents = YES;
+        self.delaysSecondaryMouseButtonEvents = YES;
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [_finger release];
+    [super dealloc];
+}
+
+/** Sends the finger's point as the left button, in SDL's mouse coordinates: points from the view's top left. */
+- (void)sendMouse:(cc::MouseEvent::Type)type at:(NSPoint)point {
+    View *view = (View *)self.view;
+    cc::MouseEvent mouse;
+    mouse.type = type;
+    mouse.windowId = [view getWindowId];
+    mouse.x = static_cast<float>(point.x);
+    mouse.y = static_cast<float>(view.bounds.size.height - point.y);
+    mouse.xDelta = static_cast<float>(point.x - _point.x);
+    mouse.yDelta = static_cast<float>(_point.y - point.y);
+    _point = point;
+    cc::events::Mouse::broadcast(mouse);
+}
+
+- (NSTouch *)fingerIn:(NSEvent *)event phase:(NSTouchPhase)phase {
+    for (NSTouch *touch in [event touchesMatchingPhase:phase inView:self.view]) {
+        if ([touch.identity isEqual:_finger]) return touch;
+    }
+    return nil;
+}
+
+/** Lifts the finger at its last point. The mouse has no cancel, so a touch the system cancels lifts there too. */
+- (void)lift {
+    if (!_finger) return;
+    [self sendMouse:cc::MouseEvent::Type::UP at:_point];
+    [_finger release];
+    _finger = nil;
+}
+
+- (void)touchesBeganWithEvent:(NSEvent *)event {
+    [super touchesBeganWithEvent:event];
+    NSTouch *touch = _finger ? nil : [[event touchesMatchingPhase:NSTouchPhaseBegan inView:self.view] anyObject];
+    if (touch) {
+        _finger = [touch.identity retain];
+        _point = [touch locationInView:self.view];
+        [self sendMouse:cc::MouseEvent::Type::MOVE at:_point];
+        [self sendMouse:cc::MouseEvent::Type::DOWN at:_point];
+    }
+    self.state = self.state == NSGestureRecognizerStatePossible ? NSGestureRecognizerStateBegan : NSGestureRecognizerStateChanged;
+}
+
+- (void)touchesMovedWithEvent:(NSEvent *)event {
+    [super touchesMovedWithEvent:event];
+    if (NSTouch *touch = [self fingerIn:event phase:NSTouchPhaseMoved]) {
+        [self sendMouse:cc::MouseEvent::Type::MOVE at:[touch locationInView:self.view]];
+    }
+    self.state = NSGestureRecognizerStateChanged;
+}
+
+- (void)touchesEndedWithEvent:(NSEvent *)event {
+    [super touchesEndedWithEvent:event];
+    if (NSTouch *touch = [self fingerIn:event phase:NSTouchPhaseEnded]) {
+        NSPoint point = [touch locationInView:self.view];
+        if (!NSEqualPoints(point, _point)) [self sendMouse:cc::MouseEvent::Type::MOVE at:point];
+        [self lift];
+    }
+    BOOL touching = [event touchesMatchingPhase:NSTouchPhaseTouching inView:self.view].count > 0;
+    self.state = touching ? NSGestureRecognizerStateChanged : NSGestureRecognizerStateEnded;
+}
+
+- (void)touchesCancelledWithEvent:(NSEvent *)event {
+    [super touchesCancelledWithEvent:event];
+    [self lift];
+    self.state = NSGestureRecognizerStateCancelled;
+}
+
+- (void)reset {
+    [self lift];
+    [super reset];
+}
+@end
 
 @implementation View {
     cc::MouseEvent _mouseEvent;
@@ -89,6 +191,7 @@ static int MetalViewEventWatch(void* userData, SDL_Event*event) {
                                                                        owner:self
                                                                     userInfo:nil] autorelease];
         [self addTrackingArea:trackingArea];
+        [self addGestureRecognizer:[[[ViewTouchRecognizer alloc] init] autorelease]];
     }
     return self;
 }
