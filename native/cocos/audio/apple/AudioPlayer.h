@@ -62,11 +62,17 @@ protected:
     bool playStream();
     void streamThread();
     int bufferCount() const { return _source ? STREAM_BUFFER_NUM : QUEUEBUFFER_NUM; }
+    // A file's or a stream's thread keeps its queue full: `next` makes the next stretch of sound (false when there is
+    // no more), `upload` puts it in a buffer.
+    bool topUp(const std::function<bool()> &next, const std::function<void(ALuint)> &upload);
+    bool restartDry(const std::function<bool()> &next, const std::function<void(ALuint)> &upload);
 
     AudioCache *_audioCache;
     std::shared_ptr<AudioStreamSource> _source;
-    // Paused by AudioEngine::pause: a stream that ran dry is not played on.
+    // Paused by AudioEngine::pause: a file or stream that ran dry is not played on.
     std::atomic<bool> _streamPaused{false};
+    // Its thread has seen the source playing: until then, a stopped source is its play not taken, not its queue dry.
+    bool _played{false};
 
     float _volume;
     float _pitch;

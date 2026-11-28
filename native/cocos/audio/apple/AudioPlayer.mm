@@ -265,29 +265,88 @@ bool AudioPlayer::playStream() {
     return true;
 }
 
+/**
+ * Keeps a file's or a stream's queue full, from its thread: each buffer the source has played comes off the queue,
+ * takes the next stretch of sound and goes back on. A source that played its queue dry is restarted (restartDry) unless
+ * it is paused. One that reads as paused is topped up too: iOS plays on the queue of a source it reports as paused
+ * while the app is not fully in the foreground. False once `next` has no more; the queue then plays out.
+ */
+bool AudioPlayer::topUp(const std::function<bool()> &next, const std::function<void(ALuint)> &upload) {
+    ALint state = 0;
+    alGetSourcei(_alSource, AL_SOURCE_STATE, &state);
+    if (state == AL_STOPPED) {
+        return _streamPaused || restartDry(next, upload);
+    }
+    if (state != AL_PLAYING && state != AL_PAUSED) {
+        return true;
+    }
+    _played = _played || state == AL_PLAYING;
+    ALint processed = 0;
+    alGetSourcei(_alSource, AL_BUFFERS_PROCESSED, &processed);
+    for (; processed > 0; --processed) {
+        if (!next()) {
+            return false;
+        }
+        // A buffer that does not come off leaves this 0. Refilling the one last queued instead (what an unset ID held)
+        // was refused as in use, and queued it twice, so the queue replayed it; that stretch is skipped instead.
+        ALuint buffer = 0;
+        alSourceUnqueueBuffers(_alSource, 1, &buffer);
+        if (buffer == 0 || !alIsBuffer(buffer)) {
+            alGetError();
+            break;
+        }
+        upload(buffer);
+        alSourceQueueBuffers(_alSource, 1, &buffer);
+        // OpenAL keeps one error for every thread: read here, it is not taken by another sound's call as its own.
+        alGetError();
+    }
+    return true;
+}
+
+/**
+ * A stopped source that was meant to play: it played its queue dry (its thread fell behind: a busy device, App Nap), or
+ * on macOS its play was not taken (a source reused soon after a stop that was still fading it out, which OpenAL leaves
+ * stopped). Either way it is stopped for good and cleared of its queue first: OpenAL still holds the buffers of a play
+ * not taken, and refused them refilled in place (AL_INVALID_OPERATION, after waiting), so the queue replayed them as
+ * they were. A queue never heard goes back on as it is; one played dry takes the next stretch of sound in every buffer
+ * (silence past the end of the sound). AudioEngineImpl::update keeps the player while its thread runs.
+ */
+bool AudioPlayer::restartDry(const std::function<bool()> &next, const std::function<void(ALuint)> &upload) {
+    if (_played) {
+        ALOGW("Audio stream ran out of buffers; restarting playback");
+    } else {
+        ALOGW("Audio stream did not start; playing it again");
+    }
+    alSourceStop(_alSource);
+    alSourcei(_alSource, AL_BUFFER, 0);
+    bool more = true;
+    if (_played) {
+        for (int index = 0; index < bufferCount(); ++index) {
+            more = more && next();
+            upload(_bufferIds[index]);
+        }
+    }
+    alSourceQueueBuffers(_alSource, bufferCount(), _bufferIds);
+    alSourcePlay(_alSource);
+    alGetError();
+    return more;
+}
+
 void AudioPlayer::streamThread() {
-    const uint32_t sampleRate = _source->getSampleRate();
+    const auto sampleRate = static_cast<ALsizei>(_source->getSampleRate());
     ccstd::vector<int16_t> data(static_cast<size_t>(STREAM_BUFFER_FRAMES) * 2);
+    const auto bytes = static_cast<ALsizei>(data.size() * sizeof(int16_t));
+    // A stream ends only when stopped.
+    const std::function<bool()> next = [&] {
+        _source->read(data.data(), STREAM_BUFFER_FRAMES);
+        return true;
+    };
+    const std::function<void(ALuint)> upload = [&](ALuint buffer) {
+        alBufferData(buffer, AL_FORMAT_STEREO16, data.data(), bytes, sampleRate);
+    };
     const auto wait = std::chrono::milliseconds(STREAM_REFILL_MS);
     while (!_isDestroyed) {
-        ALint sourceState = 0;
-        alGetSourcei(_alSource, AL_SOURCE_STATE, &sourceState);
-        // A source that played its queue dry stopped (a busy device, App Nap): refill it and play on, for a stream
-        // ends only when stopped. AudioEngineImpl::update keeps it while this thread runs.
-        if (sourceState == AL_PLAYING || sourceState == AL_STOPPED) {
-            ALint processed = 0;
-            alGetSourcei(_alSource, AL_BUFFERS_PROCESSED, &processed);
-            for (; processed > 0; --processed) {
-                ALuint bufferId = 0;
-                alSourceUnqueueBuffers(_alSource, 1, &bufferId);
-                _source->read(data.data(), STREAM_BUFFER_FRAMES);
-                alBufferData(bufferId, AL_FORMAT_STEREO16, data.data(), static_cast<ALsizei>(data.size() * sizeof(int16_t)), static_cast<ALsizei>(sampleRate));
-                alSourceQueueBuffers(_alSource, 1, &bufferId);
-            }
-            if (sourceState == AL_STOPPED && !_streamPaused) {
-                alSourcePlay(_alSource);
-            }
-        }
+        topUp(next, upload);
         std::unique_lock<std::mutex> lk(_sleepMutex);
         if (_isDestroyed) {
             break;
@@ -307,7 +366,8 @@ void AudioPlayer::rotateBufferThread(int offsetFrame) {
 
         uint32_t framesRead = 0;
         const uint32_t framesToRead = _audioCache->_queBufferFrames;
-        const uint32_t bufferSize = framesToRead * decoder.getBytesPerFrame();
+        const uint32_t bytesPerFrame = decoder.getBytesPerFrame();
+        const uint32_t bufferSize = framesToRead * bytesPerFrame;
         tmpBuffer = (char *)malloc(bufferSize);
         memset(tmpBuffer, 0, bufferSize);
 
@@ -315,77 +375,36 @@ void AudioPlayer::rotateBufferThread(int offsetFrame) {
             decoder.seek(offsetFrame);
         }
 
-        ALint sourceState;
-        ALint bufferProcessed = 0;
-        bool needToExitThread = false;
+        // The file from where the queue ends, or from a time set meanwhile (_currTime is where the queue starts);
+        // false at the end of one that does not loop, its stretch silence (readFixedFrames zeroes what it lacks).
+        const std::function<bool()> next = [&] {
+            if (_timeDirty) {
+                _timeDirty = false;
+                decoder.seek(static_cast<uint32_t>(_currTime * decoder.getSampleRate()));
+            } else {
+                _currTime += QUEUEBUFFER_TIME_STEP;
+                if (_currTime > _audioCache->_duration) {
+                    _currTime = _loop ? 0.0F : _audioCache->_duration;
+                }
+            }
+            framesRead = decoder.readFixedFrames(framesToRead, tmpBuffer);
+            if (framesRead == 0 && _loop) {
+                decoder.seek(0);
+                framesRead = decoder.readFixedFrames(framesToRead, tmpBuffer);
+            }
+            return framesRead > 0;
+        };
+        const std::function<void(ALuint)> upload = [&](ALuint buffer) {
+            const uint32_t frames = framesRead > 0 ? framesRead : framesToRead;
+            alBufferData(buffer, _audioCache->_format, tmpBuffer, static_cast<ALsizei>(frames * bytesPerFrame), static_cast<ALsizei>(decoder.getSampleRate()));
+        };
 
         while (!_isDestroyed) {
             std::unique_lock<std::mutex> timeLock(_timeMutex);
-            alGetSourcei(_alSource, AL_SOURCE_STATE, &sourceState);
-            /* On IOS, audio state will lie, when the system is not fully foreground,
-             * openAl will process the buffer in queue, but our condition cannot make sure that the audio
-             * is playing as it's too short. Interesting IOS system.
-             * Solution is to load buffer even if it's paused, just make sure that there's no bufferProcessed in 
-             */
-            // The queue holds only QUEUEBUFFER_NUM * QUEUEBUFFER_TIME_STEP of audio. If this thread falls behind (a busy
-            // game thread, or App Nap stretching the sleep below), the source plays it dry and stops; refill and restart
-            // it, since a stream only ends after this thread exits. AudioEngineImpl::update keeps such players alive.
-            const bool starved = sourceState == AL_STOPPED;
-            if (sourceState == AL_PLAYING || sourceState == AL_PAUSED || starved) {
-                alGetSourcei(_alSource, AL_BUFFERS_PROCESSED, &bufferProcessed);
-                while (bufferProcessed > 0) {
-                    bufferProcessed--;
-                    if (_timeDirty) {
-                        _timeDirty = false;
-                        offsetFrame = _currTime * decoder.getSampleRate();
-                        decoder.seek(offsetFrame);
-                    } else {
-                        _currTime += QUEUEBUFFER_TIME_STEP;
-                        if (_currTime > _audioCache->_duration) {
-                            if (_loop) {
-                                _currTime = 0.0f;
-                            } else {
-                                _currTime = _audioCache->_duration;
-                            }
-                        }
-                    }
-
-                    framesRead = decoder.readFixedFrames(framesToRead, tmpBuffer);
-
-                    if (framesRead == 0) {
-                        if (_loop) {
-                            decoder.seek(0);
-                            framesRead = decoder.readFixedFrames(framesToRead, tmpBuffer);
-                        } else {
-                            needToExitThread = true;
-                            break;
-                        }
-                    }
-                    /*
-                     While the source is playing, alSourceUnqueueBuffers can be called to remove buffers which have
-                     already played. Those buffers can then be filled with new data or discarded. New or refilled
-                     buffers can then be attached to the playing source using alSourceQueueBuffers. As long as there is
-                     always a new buffer to play in the queue, the source will continue to play.
-                     */
-                    ALuint bid;
-                    alSourceUnqueueBuffers(_alSource, 1, &bid);
-                    // check if the buffer is valid in case of crash in IOS
-                    if(!alIsBuffer(bid)){
-                        needToExitThread = true;
-                        break;
-                    }
-                    alBufferData(bid, _audioCache->_format, tmpBuffer, framesRead * decoder.getBytesPerFrame(), decoder.getSampleRate());
-                    alSourceQueueBuffers(_alSource, 1, &bid);
-                }
-                if (starved && !needToExitThread) {
-                    ALOGW("Audio stream ran out of buffers; restarting playback");
-                    alSourcePlay(_alSource);
-                }
-            }
-
+            const bool more = topUp(next, upload);
             timeLock.unlock();
             std::unique_lock<std::mutex> lk(_sleepMutex);
-            if (_isDestroyed || needToExitThread) {
+            if (_isDestroyed || !more) {
                 break;
             }
 
