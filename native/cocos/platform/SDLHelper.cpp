@@ -321,8 +321,15 @@ void SDLHelper::dispatchSDLEvent(uint32_t windowId, const SDL_Event &sdlEvent) {
         case SDL_MOUSEWHEEL: {
             const SDL_MouseWheelEvent &event = sdlEvent.wheel;
             mouse.type = MouseEvent::Type::WHEEL;
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+            // The travel as the device reports it: a touchpad's in fractions of a notch. The whole notches (x, y) only
+            // come once those add up to one, so a scroll by them jumps a notch at a time.
+            mouse.x = event.preciseX;
+            mouse.y = event.preciseY;
+#else
             mouse.x = static_cast<float>(event.x);
             mouse.y = static_cast<float>(event.y);
+#endif
             mouse.button = 0; //TODO: direction
             events::Mouse::broadcast(mouse);
             break;
