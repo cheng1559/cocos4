@@ -248,26 +248,55 @@ bool AudioPlayer::playStream() {
     return true;
 }
 
+/**
+ * Refills, from a file's or a stream's thread, each buffer the source has played: off the queue, the next stretch of
+ * sound, back on. False once `next` has no more; the queue then plays out.
+ */
+bool AudioPlayer::refillPlayed(const std::function<bool()> &next, const std::function<void(ALuint)> &upload) {
+    ALint processed = 0;
+    alGetSourcei(_alSource, AL_BUFFERS_PROCESSED, &processed);
+    for (; processed > 0; --processed) {
+        if (!next()) {
+            return false;
+        }
+        // A buffer that does not come off leaves this 0. Refilling the one last queued instead (what an unset ID held)
+        // would queue it twice, and the queue would replay it; that stretch is skipped instead.
+        ALuint buffer = 0;
+        alSourceUnqueueBuffers(_alSource, 1, &buffer);
+        if (buffer == 0 || !alIsBuffer(buffer)) {
+            alGetError();
+            break;
+        }
+        upload(buffer);
+        alSourceQueueBuffers(_alSource, 1, &buffer);
+        // OpenAL keeps one error for every thread: read here, it is not taken by another sound's call as its own.
+        alGetError();
+    }
+    return true;
+}
+
 void AudioPlayer::streamThread() {
-    const uint32_t sampleRate = _source->getSampleRate();
+    const auto sampleRate = static_cast<ALsizei>(_source->getSampleRate());
     ccstd::vector<int16_t> data(static_cast<size_t>(STREAM_BUFFER_FRAMES) * 2);
+    const auto bytes = static_cast<ALsizei>(data.size() * sizeof(int16_t));
+    // A stream ends only when stopped.
+    const std::function<bool()> next = [&] {
+        _source->read(data.data(), STREAM_BUFFER_FRAMES);
+        return true;
+    };
+    const std::function<void(ALuint)> upload = [&](ALuint buffer) {
+        alBufferData(buffer, AL_FORMAT_STEREO16, data.data(), bytes, sampleRate);
+    };
     const auto wait = std::chrono::milliseconds(STREAM_REFILL_MS);
     while (!_isDestroyed) {
         ALint sourceState = 0;
         alGetSourcei(_alSource, AL_SOURCE_STATE, &sourceState);
         // A source that played its queue dry stopped: refill it and play on, for a stream ends only when stopped.
         if (sourceState == AL_PLAYING || sourceState == AL_STOPPED) {
-            ALint processed = 0;
-            alGetSourcei(_alSource, AL_BUFFERS_PROCESSED, &processed);
-            for (; processed > 0; --processed) {
-                ALuint bufferId = 0;
-                alSourceUnqueueBuffers(_alSource, 1, &bufferId);
-                _source->read(data.data(), STREAM_BUFFER_FRAMES);
-                alBufferData(bufferId, AL_FORMAT_STEREO16, data.data(), static_cast<ALsizei>(data.size() * sizeof(int16_t)), static_cast<ALsizei>(sampleRate));
-                alSourceQueueBuffers(_alSource, 1, &bufferId);
-            }
+            refillPlayed(next, upload);
             if (sourceState == AL_STOPPED && !_streamPaused) {
                 alSourcePlay(_alSource);
+                alGetError();
             }
         }
         std::unique_lock<std::mutex> lk(_sleepMutex);
@@ -287,7 +316,8 @@ void AudioPlayer::rotateBufferThread(int offsetFrame) {
 
         uint32_t framesRead = 0;
         const uint32_t framesToRead = _audioCache->_queBufferFrames;
-        const uint32_t bufferSize = framesToRead * decoder->getBytesPerFrame();
+        const uint32_t bytesPerFrame = decoder->getBytesPerFrame();
+        const uint32_t bufferSize = framesToRead * bytesPerFrame;
         tmpBuffer = static_cast<char *>(malloc(bufferSize));
         memset(tmpBuffer, 0, bufferSize);
 
@@ -295,53 +325,36 @@ void AudioPlayer::rotateBufferThread(int offsetFrame) {
             decoder->seek(offsetFrame);
         }
 
-        ALint sourceState;
-        ALint bufferProcessed = 0;
-        bool needToExitThread = false;
-
-        while (!_isDestroyed) {
-            alGetSourcei(_alSource, AL_SOURCE_STATE, &sourceState);
-            if (sourceState == AL_PLAYING) {
-                alGetSourcei(_alSource, AL_BUFFERS_PROCESSED, &bufferProcessed);
-                while (bufferProcessed > 0) {
-                    bufferProcessed--;
-                    if (_timeDirty) {
-                        _timeDirty = false;
-                        offsetFrame = static_cast<int>(_currTime * decoder->getSampleRate());
-                        decoder->seek(offsetFrame);
-                    } else {
-                        _currTime += QUEUEBUFFER_TIME_STEP;
-                        if (_currTime > _audioCache->_duration) {
-                            if (_loop) {
-                                _currTime = 0.0F;
-                            } else {
-                                _currTime = _audioCache->_duration;
-                            }
-                        }
-                    }
-
-                    framesRead = decoder->readFixedFrames(framesToRead, tmpBuffer);
-
-                    if (framesRead == 0) {
-                        if (_loop) {
-                            decoder->seek(0);
-                            framesRead = decoder->readFixedFrames(framesToRead, tmpBuffer);
-                        } else {
-                            needToExitThread = true;
-                            break;
-                        }
-                    }
-
-                    ALuint bid;
-                    alSourceUnqueueBuffers(_alSource, 1, &bid);
-                    alBufferData(bid, _audioCache->_format, tmpBuffer, framesRead * decoder->getBytesPerFrame(),
-                                 decoder->getSampleRate());
-                    alSourceQueueBuffers(_alSource, 1, &bid);
+        // The file from where the queue ends, or from a time set meanwhile (_currTime is where the queue starts); false
+        // at the end of one that does not loop.
+        const std::function<bool()> next = [&] {
+            if (_timeDirty) {
+                _timeDirty = false;
+                decoder->seek(static_cast<int>(_currTime * decoder->getSampleRate()));
+            } else {
+                _currTime += QUEUEBUFFER_TIME_STEP;
+                if (_currTime > _audioCache->_duration) {
+                    _currTime = _loop ? 0.0F : _audioCache->_duration;
                 }
             }
+            framesRead = decoder->readFixedFrames(framesToRead, tmpBuffer);
+            if (framesRead == 0 && _loop) {
+                decoder->seek(0);
+                framesRead = decoder->readFixedFrames(framesToRead, tmpBuffer);
+            }
+            return framesRead > 0;
+        };
+        const std::function<void(ALuint)> upload = [&](ALuint buffer) {
+            alBufferData(buffer, _audioCache->_format, tmpBuffer, static_cast<ALsizei>(framesRead * bytesPerFrame), static_cast<ALsizei>(decoder->getSampleRate()));
+        };
+
+        while (!_isDestroyed) {
+            ALint sourceState = 0;
+            alGetSourcei(_alSource, AL_SOURCE_STATE, &sourceState);
+            const bool more = sourceState != AL_PLAYING || refillPlayed(next, upload);
 
             std::unique_lock<std::mutex> lk(_sleepMutex);
-            if (_isDestroyed || needToExitThread) {
+            if (_isDestroyed || !more) {
                 break;
             }
 

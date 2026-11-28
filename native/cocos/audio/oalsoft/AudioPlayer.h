@@ -71,6 +71,9 @@ protected:
     bool playStream();
     void streamThread();
     int bufferCount() const { return _source ? STREAM_BUFFER_NUM : QUEUEBUFFER_NUM; }
+    // A file's or a stream's thread refills what its source has played: `next` makes the next stretch of sound (false
+    // when there is no more), `upload` puts it in a buffer.
+    bool refillPlayed(const std::function<bool()> &next, const std::function<void(ALuint)> &upload);
 
     AudioCache *_audioCache;
     std::shared_ptr<AudioStreamSource> _source;
